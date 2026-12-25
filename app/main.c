@@ -89,13 +89,26 @@ static size_t to_mem(char *p, size_t s, size_t n, void *u) {
     b->data = d; b->len += s * n; d[b->len] = 0;
     return s * n;
 }
+static const char *busy = "Downloading", *note = "";
+static char etag[128]; /* version tag GitHub sends for a file */
+static int head_only;
+static size_t on_header(char *p, size_t s, size_t n, void *u) {
+    size_t len = s * n;
+    if (len > 5 && !strncasecmp(p, "etag:", 5)) {
+        size_t a = 5;
+        while (a < len && p[a] == ' ') a++;
+        snprintf(etag, sizeof etag, "%.*s", (int)(len - a), p + a);
+        etag[strcspn(etag, "\r\n")] = 0;
+    }
+    return len;
+}
 static int progress(void *u, curl_off_t total, curl_off_t now, curl_off_t ut, curl_off_t un) {
     if (!aptMainLoop()) return 1;
     hidScanInput();
     if (hidKeysDown() & KEY_B) return 1;
     char m[64];
     snprintf(m, sizeof m, "%lld / %lld KB", (long long)now / 1024, (long long)total / 1024);
-    message("Downloading", m);
+    message(busy, total ? m : "Please wait...");
     return 0;
 }
 static CURLcode fetch(const char *url, curl_write_callback write, void *dest) {
@@ -114,6 +127,9 @@ static CURLcode fetch(const char *url, curl_write_callback write, void *dest) {
     curl_easy_setopt(c, CURLOPT_WRITEDATA, dest);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, progress);
+    etag[0] = 0;
+    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+    curl_easy_setopt(c, CURLOPT_NOBODY, (long)head_only);
     CURLcode r = curl_easy_perform(c);
     curl_easy_cleanup(c);
     return r;
@@ -150,7 +166,8 @@ static void download(json_t *a, json_t *fl) {
     for (char *p = safe; *p; p++) if (strchr("/\\:*?\"<>|", *p)) *p = '_';
     snprintf(path, sizeof path, "%s/%s", dir, safe);
     snprintf(part, sizeof part, "%s.part", path);
-    message("Downloading", safe);
+    busy = "Downloading";
+    message(busy, safe);
     mkdir(dir, 0777);
     CURLcode r = CURLE_WRITE_ERROR;
     FILE *f = strncmp(url, "https://", 8) ? NULL : fopen(part, "wb");
@@ -196,6 +213,7 @@ static void draw(void) {
     screen(top, BG);
     header();
     text(12, 6, 0.7f, WHITE, 0, "HomeBrew eShop");
+    text(270, 11, 0.4f, WHITE, 0, note);
     card(6, 41, 386, 164, CARD);
     card(6, 210, 386, 24, SOFT);
     if (a) {
@@ -259,6 +277,66 @@ static u32 touch(void) {
     return 0;
 }
 
+#define LIST "sdmc:/3ds/hbeshop-index.json"
+#define TAG "sdmc:/3ds/hbeshop-index.etag"
+
+static int ask(const char *title, const char *body) {
+    message(title, body);
+    while (aptMainLoop()) {
+        hidScanInput();
+        u32 k = hidKeysDown();
+        if (k & KEY_A) return 1;
+        if (k & KEY_B) return 0;
+        gspWaitForVBlank();
+    }
+    return 0;
+}
+/* download the list and save it; NULL if that fails */
+static json_t *update_list(void) {
+    Buf b = {0};
+    busy = "Downloading app list";
+    head_only = 0;
+    message(busy, "Please wait...");
+    json_t *root = fetch(INDEX_URL, to_mem, &b) == CURLE_OK && b.data ? json_loads(b.data, 0, NULL) : NULL;
+    if (!json_is_array(json_object_get(root, "apps"))) {
+        json_decref(root);
+        root = NULL;
+    } else {
+        mkdir("sdmc:/3ds", 0777);
+        FILE *f = fopen(LIST ".part", "wb");
+        int ok = f && fwrite(b.data, 1, b.len, f) == b.len;
+        if (f && fclose(f)) ok = 0;
+        if (ok) { remove(LIST); ok = !rename(LIST ".part", LIST); }
+        remove(TAG);
+        if (ok && (f = fopen(TAG, "w"))) { fputs(etag, f); fclose(f); }
+        if (!ok) note = "not saved";
+    }
+    free(b.data);
+    return root;
+}
+static json_t *load_list(int net) {
+    json_t *saved = json_load_file(LIST, 0, NULL);
+    if (!json_is_array(json_object_get(saved, "apps"))) {
+        json_decref(saved);
+        return net ? update_list() : NULL;
+    }
+    char old[128] = "";
+    FILE *f = fopen(TAG, "r");
+    if (f) { if (!fgets(old, sizeof old, f)) old[0] = 0; fclose(f); }
+    busy = "Checking for updates";
+    message(busy, "Please wait...");
+    head_only = 1; /* asks only for the version tag, not the file */
+    CURLcode r = net ? fetch(INDEX_URL, to_mem, NULL) : CURLE_COULDNT_CONNECT;
+    head_only = 0;
+    if (r != CURLE_OK) { note = "offline, saved list"; return saved; }
+    if (!strcmp(old, etag)) return saved;
+    if (!ask("Update available", "There is a newer app list.\n\nA: update now\nB: not now")) return saved;
+    json_t *fresh = update_list();
+    if (!fresh) { note = "update failed"; return saved; }
+    json_decref(saved);
+    return fresh;
+}
+
 int main(void) {
     gfxInitDefault();
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
@@ -274,11 +352,7 @@ int main(void) {
     psInit();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
-    message("HomeBrew eShop", "Checking for the latest app list...");
-    Buf b = {0};
-    CURLcode r = net ? fetch(INDEX_URL, to_mem, &b) : CURLE_COULDNT_CONNECT;
-    json_t *root = r == CURLE_OK && b.data ? json_loads(b.data, 0, NULL) : NULL;
-    free(b.data);
+    json_t *root = load_list(net);
     apps = json_object_get(root, "apps");
     got = json_load_file(GOT, 0, NULL);
     if (!got) got = json_object();
