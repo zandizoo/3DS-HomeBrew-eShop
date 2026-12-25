@@ -112,7 +112,10 @@ def main():
     index = {"format": 1, "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
              "apps": apps}
     cache_path.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
-    Path("index.json").write_text(json.dumps(index, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    old = Path("index.json")
+    # leave the file untouched when no app changed, so the 3DS sees no update
+    if not old.exists() or json.loads(old.read_text(encoding="utf-8"))["apps"] != apps:
+        Path("index.json").write_text(json.dumps(index, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
     print(f"Wrote {len(apps)} apps from {len(cache)} repos.")
 
 if __name__ == "__main__":
