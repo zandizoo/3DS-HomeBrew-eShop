@@ -1,0 +1,20 @@
+name: Build 3DS app
+on:
+  push:
+    paths: ["app/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm
+    steps:
+      - uses: actions/checkout@v6
+      - run: dkp-pacman -Sy --needed --noconfirm 3ds-curl 3ds-mbedtls 3ds-zlib 3ds-jansson
+      - run: |
+          mkdir -p app/romfs
+          curl -fsSL https://curl.se/ca/cacert.pem -o app/romfs/cacert.pem
+          make -C app
+      - uses: actions/upload-artifact@v6
+        with:
+          name: eshop
+          path: app/eshop.3dsx
