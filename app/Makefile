@@ -2,9 +2,9 @@ include $(DEVKITARM)/3ds_rules
 .DEFAULT_GOAL := all
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 FLAGS := -O2 -Wall -mword-relocations -ffunction-sections $(ARCH) -D__3DS__ -I$(CTRULIB)/include -I$(PORTLIBS)/include
-LINK := -L$(PORTLIBS)/lib -L$(CTRULIB)/lib -ljansson -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lctru -lm
+LINK := -L$(PORTLIBS)/lib -L$(CTRULIB)/lib -lcitro2d -lcitro3d -ljansson -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lctru -lm
 
-all: eshop.3dsx
+all: eshop.3dsx eshop.cia
 
 main.o: main.c
 	$(CC) $(FLAGS) -c $< -o $@
@@ -17,3 +17,10 @@ eshop.smdh:
 
 eshop.3dsx: eshop.elf eshop.smdh
 	3dsxtool $< $@ --smdh=eshop.smdh --romfs=romfs
+
+banner.bnr:
+	python3 assets.py
+	bannertool makebanner -i banner.png -a silent.wav -o $@
+
+eshop.cia: eshop.elf eshop.smdh banner.bnr app.rsf
+	makerom -f cia -o $@ -target t -exefslogo -elf eshop.elf -rsf app.rsf -icon eshop.smdh -banner banner.bnr
