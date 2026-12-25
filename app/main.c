@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <3ds.h>
+#include <citro2d.h>
 #include <curl/curl.h>
 #include <jansson.h>
 #include <malloc.h>
@@ -9,7 +10,6 @@
 #include <sys/stat.h>
 
 #define INDEX_URL "https://raw.githubusercontent.com/zandizoo/3DS-HomeBrew-eShop/main/index.json"
-#define ROWS 20
 u32 __stacksize__ = 0x40000;
 
 typedef struct { char *data; size_t len; } Buf;
@@ -18,13 +18,48 @@ static size_t shown[2048], count;
 static char query[64];
 static int filter; /* 0 all, 1 3dsx, 2 cia */
 static const char *FILTERS[] = {"all", "3dsx", "cia"};
+static const char *FIELDS[] = {"all", "title", "description", "author"};
+static int field;
+static size_t sel, file, page;
+static json_t *got; /* repo -> version downloaded with this app */
+#define GOT "sdmc:/3ds/hbeshop-downloads.json"
+#define ROWS 6
+#define WHITE C2D_Color32(255,255,255,255)
+#define INK C2D_Color32(30,34,48,255)
+#define GREY C2D_Color32(105,112,130,255)
+#define BG C2D_Color32(238,240,246,255)
+#define ACCENT C2D_Color32(83,74,200,255)
+#define SOFT C2D_Color32(216,213,250,255)
+#define ORANGE C2D_Color32(225,110,20,255)
+static C3D_RenderTarget *top, *bottom;
+static C2D_TextBuf tb;
+
+static void rect(float x, float y, float w, float h, u32 c) { C2D_DrawRectSolid(x, y, 0.5f, w, h, c); }
+static void text(float x, float y, float size, u32 c, float wrap, const char *s) {
+    C2D_Text t;
+    C2D_TextParse(&t, tb, s);
+    C2D_TextOptimize(&t);
+    if (wrap) C2D_DrawText(&t, C2D_WithColor | C2D_WordWrap, x, y, 0.5f, size, size, c, wrap);
+    else C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, size, size, c);
+}
+static void begin(void) { C3D_FrameBegin(C3D_FRAME_SYNCDRAW); C2D_TextBufClear(tb); }
+static void screen(C3D_RenderTarget *t, u32 c) { C2D_TargetClear(t, c); C2D_SceneBegin(t); }
+/* full-screen status message */
+static void message(const char *title, const char *body) {
+    begin();
+    screen(top, BG);
+    rect(0, 0, 400, 34, ACCENT);
+    text(12, 6, 0.7f, WHITE, 0, title);
+    text(12, 60, 0.55f, INK, 376, body);
+    screen(bottom, BG);
+    text(12, 110, 0.55f, GREY, 0, "Press B to cancel / go back");
+    C3D_FrameEnd(0);
+}
 
 static const char *str(json_t *o, const char *key) {
     const char *s = json_string_value(json_object_get(o, key));
     return s ? s : "";
 }
-static void present(void) { gfxFlushBuffers(); gfxSwapBuffers(); gspWaitForVBlank(); }
-
 static size_t to_mem(char *p, size_t s, size_t n, void *u) {
     Buf *b = u;
     char *d = realloc(b->data, b->len + s * n + 1);
@@ -37,8 +72,9 @@ static int progress(void *u, curl_off_t total, curl_off_t now, curl_off_t ut, cu
     if (!aptMainLoop()) return 1;
     hidScanInput();
     if (hidKeysDown() & KEY_B) return 1;
-    printf("\x1b[15;1H%lld / %lld KB (B cancels)   ", (long long)now / 1024, (long long)total / 1024);
-    present();
+    char m[64];
+    snprintf(m, sizeof m, "%lld / %lld KB", (long long)now / 1024, (long long)total / 1024);
+    message("Downloading", m);
     return 0;
 }
 static CURLcode fetch(const char *url, curl_write_callback write, void *dest) {
@@ -63,48 +99,60 @@ static CURLcode fetch(const char *url, curl_write_callback write, void *dest) {
 }
 static size_t to_file(char *p, size_t s, size_t n, void *f) { return fwrite(p, s, n, f) * s; }
 
+
+static int matches(json_t *a) {
+    const char *keys[] = {"name", "description", "author"};
+    for (int i = 0; i < 3; i++)
+        if ((!field || field == i + 1) && strcasestr(str(a, keys[i]), query)) return 1;
+    return 0;
+}
 static void refilter(void) {
-    count = 0;
+    count = sel = file = page = 0;
     for (size_t i = 0; i < json_array_size(apps) && count < 2048; i++) {
         json_t *a = json_array_get(apps, i), *f;
         size_t j; int ok = filter == 0;
         json_array_foreach(json_object_get(a, "files"), j, f)
             if (!strcmp(str(f, "type"), FILTERS[filter])) ok = 1;
-        if (ok && (!query[0] || strcasestr(str(a, "name"), query) ||
-                   strcasestr(str(a, "description"), query) || strcasestr(str(a, "author"), query)))
-            shown[count++] = i;
+        if (ok && (!query[0] || matches(a))) shown[count++] = i;
     }
 }
-static void download(json_t *file) {
-    const char *url = str(file, "url"), *name = str(file, "filename");
-    const char *dir = strcmp(str(file, "type"), "cia") ? "sdmc:/3ds" : "sdmc:/cias";
-    char safe[128], path[192], part[200];
-    snprintf(safe, sizeof safe, "%s", name);
+static const char *status(json_t *a) {
+    const char *v = json_string_value(json_object_get(got, str(a, "repo")));
+    return !v ? "" : strcmp(v, str(a, "version")) ? "UPDATE" : "Got";
+}
+static void download(json_t *a, json_t *fl) {
+    const char *url = str(fl, "url");
+    int cia = !strcmp(str(fl, "type"), "cia");
+    const char *dir = cia ? "sdmc:/cias" : "sdmc:/3ds";
+    char safe[128], path[192], part[200], m[300];
+    snprintf(safe, sizeof safe, "%s", str(fl, "filename"));
     for (char *p = safe; *p; p++) if (strchr("/\\:*?\"<>|", *p)) *p = '_';
     snprintf(path, sizeof path, "%s/%s", dir, safe);
     snprintf(part, sizeof part, "%s.part", path);
-    consoleClear();
-    printf("Downloading %s\n", safe);
+    message("Downloading", safe);
     mkdir(dir, 0777);
+    CURLcode r = CURLE_WRITE_ERROR;
     FILE *f = strncmp(url, "https://", 8) ? NULL : fopen(part, "wb");
-    if (!f) { printf("Could not start download.\n"); }
-    else {
-        CURLcode r = fetch(url, to_file, f);
-        int bad = fclose(f);
-        if (r == CURLE_OK && !bad) {
-            remove(path);
-            bad = rename(part, path);
-        }
-        if (r != CURLE_OK || bad) {
-            remove(part);
-            printf("\x1b[17;1HFailed: %s\n", r ? curl_easy_strerror(r) : "SD write error");
-        } else printf("\x1b[17;1HSaved to %s\n", path);
+    int bad = 1;
+    if (f) {
+        r = fetch(url, to_file, f);
+        bad = fclose(f);
+        if (r == CURLE_OK && !bad) { remove(path); bad = rename(part, path); }
     }
-    printf("\nPress B to go back.\n");
+    if (r == CURLE_OK && !bad) {
+        json_object_set_new(got, str(a, "repo"), json_string(str(a, "version")));
+        json_dump_file(got, GOT, 0);
+        snprintf(m, sizeof m, "Saved to %s\n\n%s", path,
+                 cia ? "Now install it with FBI." : "Open it from Homebrew Launcher.");
+        message("Done", m);
+    } else {
+        remove(part);
+        message("Download failed", curl_easy_strerror(r));
+    }
     while (aptMainLoop()) {
         hidScanInput();
-        if (hidKeysDown() & KEY_B) break;
-        present();
+        if (hidKeysDown() & (KEY_B | KEY_TOUCH)) break;
+        gspWaitForVBlank();
     }
 }
 static void search(void) {
@@ -115,10 +163,86 @@ static void search(void) {
     swkbdSetInitialText(&kb, query);
     if (swkbdInputText(&kb, out, sizeof out) == SWKBD_BUTTON_CONFIRM) strcpy(query, out);
 }
+static void button(float x, float y, float w, const char *label, u32 c) {
+    rect(x, y, w, 26, c);
+    text(x + 6, y + 6, 0.45f, c == SOFT ? INK : WHITE, 0, label);
+}
+static void draw(void) {
+    char s[320];
+    json_t *a = count ? json_array_get(apps, shown[sel]) : NULL;
+    json_t *files = json_object_get(a, "files");
+    begin();
+    screen(top, BG);
+    rect(0, 0, 400, 34, ACCENT);
+    text(12, 6, 0.7f, WHITE, 0, "HomeBrew eShop");
+    if (a) {
+        snprintf(s, sizeof s, "%.36s", str(a, "name"));
+        text(12, 42, 0.7f, INK, 0, s);
+        snprintf(s, sizeof s, "by %.30s  |  %.16s  |  %.12s%s", str(a, "author"), str(a, "version"), str(a, "license"),
+                 json_is_true(json_object_get(a, "verified")) ? "" : "  |  unverified");
+        text(12, 66, 0.42f, GREY, 0, s);
+        text(12, 88, 0.52f, INK, 376, str(a, "description"));
+        snprintf(s, sizeof s, "File %u/%u: %.40s (%lld KB)", (unsigned)file + 1, (unsigned)json_array_size(files),
+                 str(json_array_get(files, file), "filename"),
+                 (long long)json_integer_value(json_object_get(json_array_get(files, file), "size")) / 1024);
+        text(12, 212, 0.45f, ACCENT, 0, s);
+    } else text(12, 60, 0.6f, INK, 376, apps ? "No matches. Try another search." : "Could not load the list. Check Wi-Fi and the console clock, then restart.");
+    screen(bottom, WHITE);
+    snprintf(s, sizeof s, "Find: %.9s", query[0] ? query : "...");
+    button(2, 2, 116, s, ACCENT);
+    snprintf(s, sizeof s, "Type: %s", FILTERS[filter]);
+    button(121, 2, 78, s, SOFT);
+    snprintf(s, sizeof s, "In: %s", FIELDS[field]);
+    button(202, 2, 116, s, SOFT);
+    for (size_t i = 0; i < ROWS && page + i < count; i++) {
+        json_t *r = json_array_get(apps, shown[page + i]);
+        float y = 32 + i * 30;
+        rect(2, y, 316, 28, page + i == sel ? SOFT : BG);
+        snprintf(s, sizeof s, "%.30s", str(r, "name"));
+        text(8, y + 6, 0.5f, INK, 0, s);
+        text(264, y + 8, 0.4f, ORANGE, 0, status(r));
+    }
+    button(2, 213, 50, "  <", SOFT);
+    button(55, 213, 50, "  >", SOFT);
+    button(108, 213, 80, "Next file", SOFT);
+    button(191, 213, 127, "Download", ACCENT);
+    C3D_FrameEnd(0);
+}
+static void act(u32 k) {
+    if (k & KEY_Y) { search(); refilter(); }
+    if (k & KEY_X) { filter = (filter + 1) % 3; refilter(); }
+    if (k & KEY_SELECT) { field = (field + 1) % 4; refilter(); }
+    if (!count) return;
+    size_t old = sel;
+    if (k & KEY_DOWN) sel = (sel + 1) % count;
+    if (k & KEY_UP) sel = (sel + count - 1) % count;
+    if (k & KEY_RIGHT) sel = sel + ROWS < count ? sel + ROWS : count - 1;
+    if (k & KEY_LEFT) sel = sel > ROWS ? sel - ROWS : 0;
+    if (sel != old) file = 0;
+    page = sel / ROWS * ROWS;
+    json_t *a = json_array_get(apps, shown[sel]), *files = json_object_get(a, "files");
+    if (k & KEY_R) file = (file + 1) % json_array_size(files);
+    if (k & KEY_A) download(a, json_array_get(files, file));
+}
+/* turn a tap into the matching button press */
+static u32 touch(void) {
+    touchPosition t;
+    hidTouchRead(&t);
+    if (t.py < 30) return t.px < 120 ? KEY_Y : t.px < 200 ? KEY_X : KEY_SELECT;
+    if (t.py >= 212) return t.px < 53 ? KEY_LEFT : t.px < 106 ? KEY_RIGHT : t.px < 190 ? KEY_R : KEY_A;
+    size_t i = page + (t.py - 32) / 30;
+    if (t.py >= 32 && i < count) { sel = i; file = 0; }
+    return 0;
+}
 
 int main(void) {
     gfxInitDefault();
-    consoleInit(GFX_TOP, NULL);
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    C2D_Prepare();
+    top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    tb = C2D_TextBufNew(4096);
     romfsInit();
     u32 *soc = memalign(0x1000, 0x100000);
     int net = soc && R_SUCCEEDED(socInit(soc, 0x100000));
@@ -126,63 +250,35 @@ int main(void) {
     psInit();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
-    printf("Loading app list...\n");
-    present();
+    message("HomeBrew eShop", "Checking for the latest app list...");
     Buf b = {0};
     CURLcode r = net ? fetch(INDEX_URL, to_mem, &b) : CURLE_COULDNT_CONNECT;
     json_t *root = r == CURLE_OK && b.data ? json_loads(b.data, 0, NULL) : NULL;
     free(b.data);
     apps = json_object_get(root, "apps");
+    got = json_load_file(GOT, 0, NULL);
+    if (!got) got = json_object();
     refilter();
 
-    size_t sel = 0, file = 0;
-    int dirty = 1;
     while (aptMainLoop()) {
         hidScanInput();
         u32 k = hidKeysDown();
         if (k & KEY_START) break;
-        if (apps && k) {
-            dirty = 1;
-            if (k & KEY_Y) { search(); refilter(); sel = file = 0; }
-            if (k & KEY_X) { filter = (filter + 1) % 3; refilter(); sel = file = 0; }
-            if (count) {
-                if (k & KEY_DOWN) { sel = (sel + 1) % count; file = 0; }
-                if (k & KEY_UP) { sel = (sel + count - 1) % count; file = 0; }
-                if (k & KEY_RIGHT) { sel = sel + ROWS < count ? sel + ROWS : count - 1; file = 0; }
-                if (k & KEY_LEFT) { sel = sel > ROWS ? sel - ROWS : 0; file = 0; }
-                json_t *files = json_object_get(json_array_get(apps, shown[sel]), "files");
-                if (k & KEY_R) file = (file + 1) % json_array_size(files);
-                if (k & KEY_A) download(json_array_get(files, file));
-            }
-        }
-        if (dirty) {
-            consoleClear();
-            if (!apps) printf("Could not load list:\n%s\n\nCheck Wi-Fi and the clock.\nSTART exits.\n",
-                              r ? curl_easy_strerror(r) : "bad JSON");
-            else {
-                printf("Y search  X type:%s  '%.20s'\n", FILTERS[filter], query);
-                for (size_t i = sel / ROWS * ROWS; i < count && i < sel / ROWS * ROWS + ROWS; i++)
-                    printf("%c %.46s\n", i == sel ? '>' : ' ', str(json_array_get(apps, shown[i]), "name"));
-                if (count) {
-                    json_t *a = json_array_get(apps, shown[sel]);
-                    json_t *files = json_object_get(a, "files");
-                    printf("\x1b[23;1H%.99s\nby %.40s%s\n", str(a, "description"), str(a, "author"),
-                           json_is_true(json_object_get(a, "verified")) ? "" : " (unverified)");
-                    printf("\x1b[28;1HFile %u/%u (R): %.32s\nA download  START exit", (unsigned)file + 1,
-                           (unsigned)json_array_size(files), str(json_array_get(files, file), "filename"));
-                } else printf("\nNo matches.\n");
-            }
-            dirty = 0;
-        }
-        present();
+        if (k & KEY_TOUCH) k = touch();
+        if (apps && k) act(k);
+        draw();
     }
     json_decref(root);
+    json_decref(got);
     curl_global_cleanup();
     psExit();
     sslcExit();
     if (net) socExit();
     free(soc);
     romfsExit();
+    C2D_TextBufDelete(tb);
+    C2D_Fini();
+    C3D_Fini();
     gfxExit();
     return 0;
 }
