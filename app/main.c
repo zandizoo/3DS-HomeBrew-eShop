@@ -25,16 +25,37 @@ static json_t *got; /* repo -> version downloaded with this app */
 #define GOT "sdmc:/3ds/hbeshop-downloads.json"
 #define ROWS 6
 #define WHITE C2D_Color32(255,255,255,255)
-#define INK C2D_Color32(30,34,48,255)
-#define GREY C2D_Color32(105,112,130,255)
-#define BG C2D_Color32(238,240,246,255)
-#define ACCENT C2D_Color32(83,74,200,255)
-#define SOFT C2D_Color32(216,213,250,255)
-#define ORANGE C2D_Color32(225,110,20,255)
+#define INK C2D_Color32(241,242,248,255)
+#define GREY C2D_Color32(154,160,184,255)
+#define BG C2D_Color32(18,20,29,255)
+#define CARD C2D_Color32(32,35,50,255)
+#define ACCENT C2D_Color32(124,108,240,255)
+#define SOFT C2D_Color32(52,57,87,255)
+#define TEAL C2D_Color32(45,212,191,255)
+#define ORANGE C2D_Color32(255,180,84,255)
+#define SHADOW C2D_Color32(0,0,0,110)
 static C3D_RenderTarget *top, *bottom;
 static C2D_TextBuf tb;
 
 static void rect(float x, float y, float w, float h, u32 c) { C2D_DrawRectSolid(x, y, 0.5f, w, h, c); }
+static void rounded(float x, float y, float w, float h, u32 c) {
+    float r = 5;
+    rect(x + r, y, w - 2 * r, h, c);
+    rect(x, y + r, r, h - 2 * r, c);
+    rect(x + w - r, y + r, r, h - 2 * r, c);
+    for (int i = 0; i < 4; i++)
+        C2D_DrawCircleSolid(i & 1 ? x + w - r : x + r, i & 2 ? y + h - r : y + r, 0.5f, r, c);
+}
+/* opaque shapes only: rounded() overlaps itself, so the shadow is two plain rects */
+static void card(float x, float y, float w, float h, u32 c) {
+    rect(x + 6, y + h, w - 8, 3, SHADOW);
+    rect(x + w, y + 6, 2, h - 6, SHADOW);
+    rounded(x, y, w, h, c);
+}
+static void header(void) {
+    C2D_DrawRectangle(0, 0, 0.5f, 400, 34, ACCENT, TEAL, ACCENT, TEAL);
+    rect(0, 34, 400, 3, SHADOW);
+}
 static void text(float x, float y, float size, u32 c, float wrap, const char *s) {
     C2D_Text t;
     C2D_TextParse(&t, tb, s);
@@ -48,7 +69,7 @@ static void screen(C3D_RenderTarget *t, u32 c) { C2D_TargetClear(t, c); C2D_Scen
 static void message(const char *title, const char *body) {
     begin();
     screen(top, BG);
-    rect(0, 0, 400, 34, ACCENT);
+    header();
     text(12, 6, 0.7f, WHITE, 0, title);
     text(12, 60, 0.55f, INK, 376, body);
     screen(bottom, BG);
@@ -164,8 +185,8 @@ static void search(void) {
     if (swkbdInputText(&kb, out, sizeof out) == SWKBD_BUTTON_CONFIRM) strcpy(query, out);
 }
 static void button(float x, float y, float w, const char *label, u32 c) {
-    rect(x, y, w, 26, c);
-    text(x + 6, y + 6, 0.45f, c == SOFT ? INK : WHITE, 0, label);
+    card(x, y, w, 24, c);
+    text(x + 6, y + 5, 0.45f, c == TEAL ? BG : WHITE, 0, label);
 }
 static void draw(void) {
     char s[320];
@@ -173,8 +194,10 @@ static void draw(void) {
     json_t *files = json_object_get(a, "files");
     begin();
     screen(top, BG);
-    rect(0, 0, 400, 34, ACCENT);
+    header();
     text(12, 6, 0.7f, WHITE, 0, "HomeBrew eShop");
+    card(6, 41, 386, 164, CARD);
+    card(6, 210, 386, 24, SOFT);
     if (a) {
         snprintf(s, sizeof s, "%.36s", str(a, "name"));
         text(12, 42, 0.7f, INK, 0, s);
@@ -185,9 +208,9 @@ static void draw(void) {
         snprintf(s, sizeof s, "File %u/%u: %.40s (%lld KB)", (unsigned)file + 1, (unsigned)json_array_size(files),
                  str(json_array_get(files, file), "filename"),
                  (long long)json_integer_value(json_object_get(json_array_get(files, file), "size")) / 1024);
-        text(12, 212, 0.45f, ACCENT, 0, s);
+        text(12, 214, 0.45f, TEAL, 0, s);
     } else text(12, 60, 0.6f, INK, 376, apps ? "No matches. Try another search." : "Could not load the list. Check Wi-Fi and the console clock, then restart.");
-    screen(bottom, WHITE);
+    screen(bottom, BG);
     snprintf(s, sizeof s, "Find: %.9s", query[0] ? query : "...");
     button(2, 2, 116, s, ACCENT);
     snprintf(s, sizeof s, "Type: %s", FILTERS[filter]);
@@ -197,15 +220,16 @@ static void draw(void) {
     for (size_t i = 0; i < ROWS && page + i < count; i++) {
         json_t *r = json_array_get(apps, shown[page + i]);
         float y = 32 + i * 30;
-        rect(2, y, 316, 28, page + i == sel ? SOFT : BG);
+        card(3, y, 312, 26, page + i == sel ? SOFT : CARD);
+        if (page + i == sel) rect(3, y + 5, 4, 16, TEAL);
         snprintf(s, sizeof s, "%.30s", str(r, "name"));
-        text(8, y + 6, 0.5f, INK, 0, s);
-        text(264, y + 8, 0.4f, ORANGE, 0, status(r));
+        text(12, y + 5, 0.5f, INK, 0, s);
+        text(260, y + 7, 0.4f, ORANGE, 0, status(r));
     }
     button(2, 213, 50, "  <", SOFT);
     button(55, 213, 50, "  >", SOFT);
     button(108, 213, 80, "Next file", SOFT);
-    button(191, 213, 127, "Download", ACCENT);
+    button(191, 213, 125, "Download", TEAL);
     C3D_FrameEnd(0);
 }
 static void act(u32 k) {
