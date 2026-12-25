@@ -12,8 +12,9 @@ main.o: main.c
 eshop.elf: main.o
 	$(CC) -specs=3dsx.specs $(ARCH) $^ $(LINK) -o $@
 
-eshop.smdh:
-	smdhtool --create "HB eShop" "Search and download homebrew" "zandizoo" $(CTRULIB)/default_icon.png $@
+eshop.smdh: assets.py
+	python3 assets.py
+	smdhtool --create "HB eShop" "Search and download homebrew" "zandizoo" icon.png $@
 
 eshop.3dsx: eshop.elf eshop.smdh
 	3dsxtool $< $@ --smdh=eshop.smdh --romfs=romfs
