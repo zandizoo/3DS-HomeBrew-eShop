@@ -9,6 +9,14 @@ jobs:
     container: devkitpro/devkitarm
     steps:
       - uses: actions/checkout@v6
+      - name: Get CIA tools
+        run: |
+          curl -fsSLo mr.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip
+          unzip -o mr.zip makerom -d /usr/local/bin && chmod +x /usr/local/bin/makerom
+          git clone https://github.com/carstene1ns/3ds-bannertool bt
+          git -C bt checkout 734d33be79fd3f8c29c6296158f06ac7c5ca9dcb
+          cmake -S bt -B bt/b && cmake --build bt/b
+          cp bt/b/bannertool /usr/local/bin/
       - run: |
           mkdir -p app/romfs
           curl -fsSL https://curl.se/ca/cacert.pem -o app/romfs/cacert.pem
@@ -16,4 +24,6 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: eshop
-          path: app/eshop.3dsx
+          path: |
+            app/eshop.3dsx
+            app/eshop.cia
