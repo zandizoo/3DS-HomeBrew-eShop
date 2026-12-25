@@ -6,7 +6,7 @@ Hi! I'm a young solo developer who started this project because I couldn't find 
 
 You can use, modify and redistribute this project for non-commercial purposes, provided the appropriate attribution and licence notices are retained. This is a summary, not a replacement for the actual licences. Please refer to LICENSE.md and LICENSE-ASSETS.md for the full terms and details.
 
-All you have to do is install the app on your 3DS and open it. It's designed for systems running Luma3DS custom firmware, although compatibility with other setups may vary.
+All you have to do is install the app on your 3DS and open it (Recommended to use the cia file with FBI to one-time load, then open it like any other app from your home screen, can use 3dsx with something like the homebrew launcher but you will not get an app icon on your main screen and must use homebrew launcher every time to open). It's designed for systems running Luma3DS custom firmware, although compatibility with other setups may vary.
 
 On startup, the app will check for an updated catalogue and download the JSON file from this repository if a newer version is available. A local copy will be kept so the entire catalogue doesn't need to be downloaded every time.
 
