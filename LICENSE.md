@@ -31,9 +31,9 @@ you must preserve the original copyright and licence notices.
 
 Please also credit the original project:
 
-**Original project:** [YOUR REPOSITORY URL]
+**Original project:** https://github.com/zandizoo/3DS-HomeBrew-eShop
 
-Required Notice: Copyright (c) 2026 zandizoo - [YOUR REPOSITORY URL]
+Required Notice: Copyright (c) 2026 zandizoo - https://github.com/zandizoo/3DS-HomeBrew-eShop
 
 ## Official Licence
 
