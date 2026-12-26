@@ -108,7 +108,7 @@ def main():
                      "description": m["description"], "license": m["license"],
                      "version": item["version"], "verified": key in verified,
                      "files": item["files"]})
-    apps.sort(key=lambda a: a["name"].lower())
+    apps.sort(key=lambda a: (a["name"].lower(), a["repo"].lower()))
     index = {"format": 1, "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
              "apps": apps}
     cache_path.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
