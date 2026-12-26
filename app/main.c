@@ -237,6 +237,32 @@ static void migrate(void) {
     }
     json_decref(old);
 }
+/* add files already on the SD card that match the list */
+static void adopt(void) {
+    size_t i, j; json_t *a, *fl;
+    for (int exact = 1; exact >= 0; exact--) /* size matches claim a file first */
+        json_array_foreach(apps, i, a)
+            json_array_foreach(json_object_get(a, "files"), j, fl) {
+                char path[192];
+                struct stat st_;
+                file_path(fl, path, sizeof path, "");
+                if (json_object_get(got, path) || stat(path, &st_)) continue;
+                int same = st_.st_size == json_integer_value(json_object_get(fl, "size"));
+                if (exact != same) continue;
+                if (!same) { /* a shared name like boot.3dsx can't be identified */
+                    size_t x, y; json_t *b, *g; int owners = 0;
+                    json_array_foreach(apps, x, b)
+                        json_array_foreach(json_object_get(b, "files"), y, g)
+                            if (!strcasecmp(str(g, "filename"), str(fl, "filename"))) owners++;
+                    if (owners != 1) continue;
+                }
+                record(path, a, fl);
+                if (!same) {
+                    json_object_set_new(json_object_get(got, path), "version", json_string("unknown"));
+                    json_dump_file(got, GOT, 0);
+                }
+            }
+}
 /* target is the existing file when updating, so it keeps its name */
 static void download(json_t *a, json_t *fl, const char *target) {
     const char *url = str(fl, "url");
@@ -364,6 +390,7 @@ static void check_updates(void) {
     note = "";
     /* load_list frees its saved copy if it returns a newer one */
     use_list(load_list(net));
+    adopt();
     char m[120];
     const char *keys[256];
     int n = records(keys), u = 0;
@@ -588,6 +615,7 @@ int main(void) {
     got = json_load_file(GOT, 0, NULL);
     if (!got) got = json_object();
     migrate();
+    adopt();
     FILE *p = fopen(PENDING, "r"); /* clear a download cut off by power loss */
     if (p) {
         char part[200] = "";
