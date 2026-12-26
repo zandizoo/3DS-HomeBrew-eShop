@@ -1,7 +1,7 @@
 name: Update 3DS index
 on:
   schedule:
-    - cron: "17 4 * * *"   # daily, 04:17 UTC
+    - cron: "0 0,12 * * *"  # midnight and midday UTC (GMT)
   workflow_dispatch:        # adds the "Run workflow" button
 permissions:
   contents: write
